@@ -22,6 +22,7 @@ existing ``on_event`` notify in ``Agent._process_event``.
 
 import asyncio
 from typing import TYPE_CHECKING, Any
+from uuid import uuid4
 
 from kohakuterrarium.core.events import create_creature_output_event
 from kohakuterrarium.core.output_wiring import (
@@ -374,6 +375,8 @@ def notify_inbound_delivery(
                 "to": to,
                 "with_content": with_content,
                 "content_preview": preview,
+                "content": content or "",
+                "delivery_id": uuid4().hex,
                 "source_event_type": source_event_type,
                 # The SOURCE's turn number. Never emitted as ``turn_index``:
                 # stream frames and store rows interpret that key as
