@@ -48,7 +48,10 @@ from kohakuterrarium.packages.manifest import get_package_framework_hints
 from kohakuterrarium.packages.resolve import ensure_package_importable
 from kohakuterrarium.packages.slots.slots import iter_package_user_command_entries
 from kohakuterrarium.parsing.format import BRACKET_FORMAT, XML_FORMAT, ToolCallFormat
-from kohakuterrarium.prompt.aggregator import aggregate_system_prompt
+from kohakuterrarium.prompt.aggregator import (
+    PromptAssembly,
+    aggregate_system_prompt,
+)
 from kohakuterrarium.prompt.framework_hints import merge_overrides
 from kohakuterrarium.skills import (
     SkillCommand,
@@ -362,8 +365,8 @@ class AgentInitMixin:
         )
         # Native providers receive sub-agents as schema; listing them again in
         # prose is the same duplication as the tool inventory.
-        if pending_subagents_prompt and tool_format_name != "native":
-            base_prompt = base_prompt + "\n\n" + pending_subagents_prompt
+        if tool_format_name == "native":
+            pending_subagents_prompt = ""
 
         # Creature hint overrides take precedence over package defaults.
         pkg_root = find_package_root_for_path(self.config.agent_path)
@@ -399,7 +402,8 @@ class AgentInitMixin:
             "pwd": str(self.executor._working_dir) if self.executor else "",
             "model": getattr(self.llm, "model", ""),
         }
-        return aggregate_system_prompt(
+        assembly = PromptAssembly()
+        system_prompt = aggregate_system_prompt(
             base_prompt,
             self.registry,
             include_tools=self.config.include_tools_in_prompt,
@@ -416,7 +420,11 @@ class AgentInitMixin:
             runtime_plugins=getattr(self, "plugins", None),
             plugin_context=plugin_context,
             visibility=visibility,
+            runtime_suffix=pending_subagents_prompt,
+            assembly=assembly,
         )
+        self._prompt_assembly = assembly
+        return system_prompt
 
     def _ensure_skill_tool_registered(self) -> None:
         """Expose procedural skills through the normal tool registry."""

@@ -9,6 +9,7 @@ Framework-hint overrides may replace canonical blocks; an empty override omits
 that block entirely.
 """
 
+from dataclasses import dataclass
 from typing import Any
 
 from kohakuterrarium.builtin_skills import get_all_subagent_docs, get_all_tool_docs
@@ -187,6 +188,26 @@ def _build_untrusted_content(overrides: dict[str, str] | None = None) -> str:
     return block.strip() if block else ""
 
 
+@dataclass(frozen=True)
+class PromptRange:
+    """Zero-based source lines with an exclusive end."""
+
+    start_line: int
+    end_line: int
+    children: tuple["PromptRange", ...] = ()
+
+
+@dataclass
+class PromptAssembly:
+    """The generated parts and variable names from one prompt build."""
+
+    text: str = ""
+    framework: str = ""
+    variable_names: tuple[str, ...] = ()
+    framework_complete: bool = True
+    framework_ranges: tuple[PromptRange, ...] = ()
+
+
 def aggregate_system_prompt(
     base_prompt: str,
     registry: Registry | None = None,
@@ -203,6 +224,8 @@ def aggregate_system_prompt(
     runtime_plugins: PluginManager | None = None,
     plugin_context: RuntimePluginContext | None = None,
     visibility: ToolVisibility | None = None,
+    runtime_suffix: str = "",
+    assembly: PromptAssembly | None = None,
 ) -> str:
     """Build a complete system prompt in stable component order.
 
@@ -214,9 +237,13 @@ def aggregate_system_prompt(
     background-capable tools. Graph sections are owned by the terrarium layer
     and are not emitted here.
     ``visibility`` is the model-visible catalog; every section naming tools
-    or sub-agents honours it.
+    or sub-agents honours it. A runtime suffix renders with the base to
+    preserve shared template context. An optional assembly records generated
+    text for clients that display the prompt as separate parts.
     """
     parts = []
+    inline_doc_index = None
+    inline_doc_ranges: list[PromptRange] | None = [] if assembly is not None else None
 
     context = extra_context or {}
     if registry and include_tools:
@@ -232,7 +259,8 @@ def aggregate_system_prompt(
             for name in visible_tool_names(registry, visibility)
         ]
 
-    rendered_base = render_template_safe(base_prompt, **context)
+    source = base_prompt + "\n\n" + runtime_suffix if runtime_suffix else base_prompt
+    rendered_base = render_template_safe(source, **context)
     parts.append(rendered_base)
 
     presentation = build_presentation_section(runtime_plugins, plugin_context)
@@ -241,7 +269,7 @@ def aggregate_system_prompt(
 
     is_native = tool_format == "native"
 
-    if registry and include_tools and "{{ tools }}" not in base_prompt:
+    if registry and include_tools and "{{ tools }}" not in source:
         # Native providers already receive name + description as schema; a
         # second copy in prose is pure duplication.
         if not is_native or tool_doc_mode == DOC_MODE_FULL:
@@ -249,8 +277,11 @@ def aggregate_system_prompt(
             if tools_list:
                 parts.append(tools_list)
 
-        inline_docs = _build_inline_tool_docs(registry, tool_doc_mode, visibility)
+        inline_docs = _build_inline_tool_docs(
+            registry, tool_doc_mode, visibility, ranges=inline_doc_ranges
+        )
         if inline_docs:
+            inline_doc_index = len(parts) - 1
             parts.append(inline_docs)
 
     # Tool guidance follows inventory and obeys the same inclusion gate.
@@ -308,6 +339,44 @@ def aggregate_system_prompt(
             parts.append(execution)
 
     result = "\n\n".join(parts)
+    if assembly is not None:
+        generated = parts[1:]
+        assembly.framework_complete = True
+        if runtime_suffix:
+            # Keep the same single rendered block sent to the model. Only report
+            # a separate suffix when the rendered source has a clear boundary.
+            rendered_source = render_template_safe(base_prompt, **context)
+            rendered_suffix = render_template_safe(runtime_suffix, **context)
+            suffix_start = len(rendered_base) - len(rendered_suffix)
+            separator = rendered_base[len(rendered_source) : suffix_start]
+            if (
+                rendered_base.startswith(rendered_source)
+                and rendered_base.endswith(rendered_suffix)
+                and separator.startswith("\n\n")
+                and not separator.strip("\n")
+            ):
+                if rendered_suffix:
+                    generated.insert(0, rendered_suffix)
+                    if inline_doc_index is not None:
+                        inline_doc_index += 1
+            else:
+                assembly.framework_complete = False
+        assembly.text = result
+        assembly.framework = "\n\n".join(generated)
+        assembly.variable_names = tuple(context)
+        regions = []
+        start_line = 0
+        for index, part in enumerate(generated):
+            end_line = start_line + part.count("\n") + 1
+            children = ()
+            if index == inline_doc_index:
+                children = tuple(
+                    PromptRange(start_line + doc.start_line, start_line + doc.end_line)
+                    for doc in inline_doc_ranges or ()
+                )
+            regions.append(PromptRange(start_line, end_line, children))
+            start_line = end_line + 1  # The blank line between generated parts.
+        assembly.framework_ranges = tuple(regions)
     logger.debug(
         "Aggregated system prompt",
         length=len(result),
@@ -387,6 +456,8 @@ def _build_inline_tool_docs(
     registry: Registry,
     default_mode: str,
     visibility: ToolVisibility | None = None,
+    *,
+    ranges: list[PromptRange] | None = None,
 ) -> str:
     """Inline the usage tier for every function resolved to ``full``.
 
@@ -407,26 +478,22 @@ def _build_inline_tool_docs(
     if not tool_names and not subagent_names:
         return ""
 
-    parts = ["## Function Documentation", ""]
-
+    docs = []
     tool_docs = get_all_tool_docs(tool_names, tier="usage")
     for name in tool_names:
         doc = tool_docs.get(name)
         if doc:
-            parts.append(doc)
-            parts.append("")
+            docs.append(doc)
         else:
             info = registry.get_tool_info(name)
             if info:
-                parts.append(f"### {name}\n{info.description}")
-                parts.append("")
+                docs.append(f"### {name}\n{info.description}")
 
     subagent_docs = get_all_subagent_docs(subagent_names, tier="usage")
     for name in subagent_names:
         doc = subagent_docs.get(name)
         if doc:
-            parts.append(doc)
-            parts.append("")
+            docs.append(doc)
         else:
             subagent = registry.get_subagent(name)
             desc = (
@@ -434,9 +501,15 @@ def _build_inline_tool_docs(
                 if subagent
                 else "Sub-agent"
             )
-            parts.append(f"### {name}\n{desc}")
-            parts.append("")
+            docs.append(f"### {name}\n{desc}")
 
+    parts = ["## Function Documentation", ""]
+    line = len(parts)
+    for doc in docs:
+        parts.extend((doc, ""))
+        if ranges is not None:
+            ranges.append(PromptRange(line, line + doc.rstrip().count("\n") + 1))
+            line += doc.count("\n") + 2
     return "\n".join(parts).rstrip()
 
 

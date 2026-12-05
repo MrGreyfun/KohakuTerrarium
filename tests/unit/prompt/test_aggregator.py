@@ -11,6 +11,7 @@ from kohakuterrarium.modules.plugin.base import ToolVisibility
 from kohakuterrarium.modules.tool.base import BaseTool, ExecutionMode, ToolConfig
 from kohakuterrarium.modules.tool.base import ToolResult
 from kohakuterrarium.prompt.aggregator import (
+    PromptAssembly,
     aggregate_system_prompt,
     build_context_message,
 )
@@ -65,6 +66,68 @@ class TestBasePrompt:
             "I am {{ agent_name }}.", None, extra_context={"agent_name": "kt"}
         )
         assert "I am kt." in out
+
+    def test_collects_generated_parts_without_the_rendered_source(self):
+        base = "I am {{ agent_name }}.\n"
+        suffix = "## Available Sub-Agents\n- reviewer"
+        assembly = PromptAssembly()
+        options = {"extra_context": {"agent_name": "kt"}, "tool_format": "bracket"}
+        registry = _registry(_tool("read", "Read a file"))
+        result = aggregate_system_prompt(
+            base, registry, runtime_suffix=suffix, assembly=assembly, **options
+        )
+        assert result == aggregate_system_prompt(
+            f"{base}\n\n{suffix}", registry, **options
+        )
+        assert assembly.text == result
+        assert assembly.framework.startswith(suffix + "\n\n")
+        assert "I am kt." not in assembly.framework
+        assert assembly.framework_complete
+        assert assembly.variable_names == ("agent_name", "tools")
+
+    def test_ranges_follow_runtime_sections_and_preserve_each_tool_document(self):
+        registry = _registry(
+            _tool("bash", "Run a command"), _tool("custom_tool", "Custom tool")
+        )
+        assembly = PromptAssembly()
+        options = {"tool_format": "bracket", "tool_doc_mode": "full"}
+        result = aggregate_system_prompt(
+            "Base prompt.",
+            registry,
+            runtime_suffix="## Available Sub-Agents\nReviewers",
+            assembly=assembly,
+            **options,
+        )
+        assert result == aggregate_system_prompt(
+            "Base prompt.\n\n## Available Sub-Agents\nReviewers", registry, **options
+        )
+        lines = assembly.framework.split("\n")
+        subagents = assembly.framework_ranges[0]
+        assert lines[subagents.start_line] == "## Available Sub-Agents"
+        docs = next(region for region in assembly.framework_ranges if region.children)
+        assert lines[docs.start_line] == "## Function Documentation"
+        assert [lines[item.start_line] for item in docs.children] == [
+            "# bash",
+            "### custom_tool",
+        ]
+        bash, custom_tool = docs.children
+        assert "## Arguments" in lines[bash.start_line : bash.end_line]
+        assert lines[custom_tool.end_line - 1] == "Custom tool"
+        assert docs.end_line == custom_tool.end_line
+
+    def test_keeps_shared_template_context_when_the_suffix_cannot_be_separated(self):
+        assembly = PromptAssembly()
+        result = aggregate_system_prompt(
+            "{% set creature = 'reviewer' %}Base text.",
+            include_tools=False,
+            include_hints=False,
+            runtime_suffix="Call {{ creature }}.",
+            assembly=assembly,
+        )
+        assert result == "Base text.\n\nCall reviewer."
+        assert not assembly.framework
+        assert not assembly.framework_complete
+        assert assembly.variable_names == ()
 
     def test_tools_variable_suppresses_the_generated_inventory(self):
         reg = _registry(_tool("read", "Read a file"))
