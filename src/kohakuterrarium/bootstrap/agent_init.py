@@ -1,3 +1,5 @@
+# Modified for Terrarium Workbench to retain system prompt assembly metadata.
+
 """
 Agent subsystem initialization delegated to focused bootstrap factories.
 """

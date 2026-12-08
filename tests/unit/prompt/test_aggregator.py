@@ -1,3 +1,5 @@
+# Modified for Terrarium Workbench to test structured system prompt metadata.
+
 """Unit tests for ``prompt/aggregator.py`` — the framework prompt contract.
 
 Every framework section is gated. The bugs this file exists to prevent are

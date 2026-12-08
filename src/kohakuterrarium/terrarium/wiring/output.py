@@ -1,3 +1,5 @@
+# Modified for Terrarium Workbench to include full content and unique delivery IDs.
+
 """Terrarium-side resolver for the output-wiring framework feature.
 
 The core layer defines the protocol and a no-op default. This module

@@ -1,3 +1,5 @@
+# Modified for Terrarium Workbench to expose structured system prompt sections.
+
 """Compose system prompts from tools, skills, plugins, and framework hints.
 
 Every framework section carries an explicit gate. A block whose subject does not
